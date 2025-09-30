@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Pijama with Benny — Single‑File Mobile</title>
+<meta name="theme-color" content="#4a6fff">
+<style>
+  :root { --pad: 12px; }
+  html,body { margin:0; height:100%; background:#1a1d29; color:#e8efff; font-family: -apple-system, system-ui, Segoe UI, Roboto, Helvetica, Arial; }
+  #app { position:fixed; inset:env(safe-area-inset-top) 0 env(safe-area-inset-bottom) 0; display:flex; flex-direction:column; }
+  #bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; padding:var(--pad); }
+  .pill { background:#2a3150; border-radius:999px; padding:6px 10px; font-size:12px; }
+  #stage { flex:1; display:flex; align-items:center; justify-content:center; }
+  canvas { image-rendering: pixelated; image-rendering: crisp-edges; background:#11131b; border:2px solid #4a6fff; border-radius:12px;
+           width: min(calc(100vw - 2*var(--pad)), 960px); height: auto; display:block; }
+  #controls { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:var(--pad); user-select:none; -webkit-user-select:none; }
+  #joy { position:relative; width:160px; height:160px; border-radius:50%; background:#0f1220; border:1px solid #3b4a80; touch-action:none; }
+  #stick { position:absolute; left:50%; top:50%; width:72px; height:72px; margin-left:-36px; margin-top:-36px; border-radius:50%; background:#4a6fff; opacity:.9; }
+  .btn { width:84px; height:84px; border-radius:16px; background:#4a6fff; display:flex; align-items:center; justify-content:center; font-weight:800; font-size:22px; }
+  #log { margin:0 var(--pad) var(--pad); background:#0b0f1d; border:1px dashed #3a3f5f; border-radius:10px; height:88px; overflow:auto; padding:8px; font-size:12px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="bar">
+    <div class="pill" id="worldPill">Mundo: <b>Real</b></div>
+    <div class="pill">ED: <span id="ed">100</span></div>
+    <div class="pill">BS: <span id="bs">0</span></div>
+    <div class="pill">Mat: <span id="inv">madera:0 hilo:0 azúcar:0</span></div>
+    <div class="pill"><button id="btnReset">Reiniciar</button></div>
+  </div>
+  <div id="stage"><canvas id="game" width="640" height="360"></canvas></div>
+  <div id="controls">
+    <div id="joy"><div id="stick"></div></div>
+    <div style="display:flex;gap:12px;">
+      <div class="btn" id="btnAction">A</div>
+      <div class="btn" id="btnSleep">Zz</div>
+    </div>
+  </div>
+  <div id="log"></div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const hudWorld = document.getElementById('worldPill');
+  const edSpan = document.getElementById('ed');
+  const bsSpan = document.getElementById('bs');
+  const invSpan = document.getElementById('inv');
+  const btnReset = document.getElementById('btnReset');
+  const logDiv = document.getElementById('log');
+  const btnAction = document.getElementById('btnAction');
+  const btnSleep = document.getElementById('btnSleep');
+  const joy = document.getElementById('joy');
+  const stick = document.getElementById('stick');
+
+  const TILE=16, SCALE=2, WORLD_W=40, WORLD_H=22;
+  function fitCanvas(){
+    const logicalW = WORLD_W*TILE*SCALE/2, logicalH = WORLD_H*TILE*SCALE/2;
+    const cssW = canvas.getBoundingClientRect().width || window.innerWidth-24;
+    const cssH = cssW*(logicalH/logicalW);
+    const dpr = Math.max(1, Math.min(3, window.devicePixelRatio||1));
+    canvas.width = Math.floor(cssW*dpr);
+    canvas.height = Math.floor(cssH*dpr);
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.scale(canvas.width/(logicalW*dpr), canvas.height/(logicalH*dpr));
+  }
+  fitCanvas(); addEventListener('resize', fitCanvas);
+
+  const log = (m)=>{ const d=document.createElement('div'); d.textContent='• '+m; logDiv.prepend(d); };
+
+  const S = {
+    world:'REAL', ed:100, bs:0, time:0,
+    inv:{madera:0,hilo:0,azucar:0},
+    bed:{madera:0,hilo:0,azucar:0},
+    dinv:{tablacuna:0,lazo:0,polvo:0},
+    flags:{bridge:false, gate:false, slow:false, benny:false},
+    player:{x:3,y:8,s:3},
+    keys:{}, joy:{dx:0,dy:0},
+    pickups:[], dream:[]
+  };
+  function spawn(){
+    S.pickups=[
+      {t:'madera',x:14,y:6},{t:'madera',x:20,y:12},
+      {t:'hilo',x:25,y:8},{t:'hilo',x:8,y:15},
+      {t:'azucar',x:30,y:5},{t:'azucar',x:34,y:16},
+    ];
+    S.dream=[
+      {k:'gap',x1:18,y1:7,x2:22,y2:9},
+      {k:'bridge',x:20,y:8,need:2},
+      {k:'gate',x:28,y:8,lock:true},
+      {k:'boss',x:34,y:8,hp:3,slow:false},
+      {k:'benny',x:36,y:8}
+    ];
+  }
+  function hud(){ hudWorld.innerHTML='Mundo: <b>'+(S.world==='REAL'?'Realidad':'Sueño')+'</b>';
+    edSpan.textContent=Math.max(0,Math.floor(S.ed));
+    bsSpan.textContent=Math.max(0,Math.ceil(S.time/60));
+    invSpan.textContent=`madera:${S.inv.madera} hilo:${S.inv.hilo} azúcar:${S.inv.azucar}`; }
+  function reset(){ S.world='REAL'; S.ed=100; S.bs=0; S.time=0;
+    S.inv={madera:0,hilo:0,azucar:0}; S.bed={madera:0,hilo:0,azucar:0};
+    S.dinv={tablacuna:0,lazo:0,polvo:0}; S.flags={bridge:false,gate:false,slow:false,benny:false};
+    S.player={x:3,y:8,s:3}; spawn(); logDiv.innerHTML=''; log('Bienvenido. Juntá materiales y dormí con Zz.'); hud(); }
+  reset();
+
+  // Input
+  addEventListener('keydown',e=>{S.keys[e.key.toLowerCase()]=true; if(e.key===' ')e.preventDefault();});
+  addEventListener('keyup',e=>{S.keys[e.key.toLowerCase()]=false;});
+  btnReset.addEventListener('click', reset);
+  btnAction.addEventListener('touchstart',e=>{e.preventDefault(); action();});
+  btnAction.addEventListener('mousedown',e=>{e.preventDefault(); action();});
+  btnSleep.addEventListener('touchstart',e=>{e.preventDefault(); sleep();});
+  btnSleep.addEventListener('mousedown',e=>{e.preventDefault(); sleep();});
+
+  // Joystick
+  let joyOn=false;
+  const joyPos=(e)=>{ const r=joy.getBoundingClientRect(); const t=e.touches?e.touches[0]:e; return {x:t.clientX-(r.left+r.width/2), y:t.clientY-(r.top+r.height/2)}; };
+  function joySet(dx,dy){ const m=60, L=Math.hypot(dx,dy), c=Math.min(m,L), a=Math.atan2(dy,dx); const nx=Math.cos(a)*c, ny=Math.sin(a)*c;
+    stick.style.transform=`translate(${nx}px,${ny}px)`; S.joy.dx=nx/m; S.joy.dy=ny/m; }
+  function joyReset(){ joyOn=false; stick.style.transform='translate(0,0)'; S.joy.dx=S.joy.dy=0; }
+  joy.addEventListener('touchstart',e=>{e.preventDefault();joyOn=True; const p=joyPos(e); joySet(p.x,p.y);});
+  joy.addEventListener('touchmove',e=>{e.preventDefault(); if(!joyOn)return; const p=joyPos(e); joySet(p.x,p.y);});
+  joy.addEventListener('touchend',e=>{e.preventDefault();joyReset();});
+  joy.addEventListener('mousedown',e=>{e.preventDefault();joyOn=true; const p=joyPos(e); joySet(p.x,p.y);});
+  addEventListener('mousemove',e=>{ if(!joyOn)return; const p=joyPos(e); joySet(p.x,p.y); });
+  addEventListener('mouseup',e=>{ if(!joyOn)return; joyReset(); });
+
+  function action(){
+    if (S.world==='REAL'){
+      let got=false;
+      S.pickups=S.pickups.filter(it=>{
+        const near=Math.hypot(it.x-S.player.x,it.y-S.player.y)<1.2;
+        if(near){ S.inv[it.t]++; got=true; S.ed=Math.max(0,S.ed-2); log('Agarraste '+it.t+'.'); return False; }
+        return true;
+      });
+      const nearBed = Math.hypot(6 - S.player.x, 9 - S.player.y) < 1.5;
+      if(nearBed && !got){
+        for(const k of ['madera','hilo','azucar']){
+          if(S.inv[k]>0){ S.inv[k]--; S.bed[k]++; log('Dejaste '+k+' debajo de la cama.'); break; }
+        }
+      }
+    } else {
+      const p=S.player;
+      const br=S.dream.find(o=>o.k==='bridge');
+      if(br&&Math.hypot(br.x-p.x,br.y-p.y)<1.5&&!S.flags.bridge){
+        if(S.dinv.tablacuna>=br.need){ S.dinv.tablacuna-=br.need; S.flags.bridge=true; log('Puente listo.'); } else log('Faltan Tablas.');
+      }
+      const g=S.dream.find(o=>o.k==='gate');
+      if(g&&Math.hypot(g.x-p.x,g.y-p.y)<1.5&&g.lock){
+        if(S.dinv.lazo>=1){ S.dinv.lazo--; g.lock=false; S.flags.gate=true; log('Puerta abierta.'); } else log('Necesitás 1 Lazo.');
+      }
+      const boss=S.dream.find(o=>o.k==='boss');
+      if(boss&&Math.hypot(boss.x-p.x,boss.y-p.y)<1.5&&boss.hp>0){
+        boss.hp--; log('Golpeaste al jefe. HP '+boss.hp);
+        if(!boss.slow&&S.dinv.polvo>0){ S.dinv.polvo--; boss.slow=true; S.flags.slow=true; log('Jefe lento (polvo).'); }
+        if(boss.hp<=0) log('¡Jefe derrotado!');
+      }
+      const b=S.dream.find(o=>o.k==='benny');
+      if(b&&Math.hypot(b.x-p.x,b.y-p.y)<1.5 && !S.flags.benny){ S.flags.benny=true; S.time=0; log('¡Rescataste a Benny!'); }
+    }
+    hud();
+  }
+  function sleep(){
+    if (S.world!=='REAL') return;
+    const nearBed = Math.hypot(6 - S.player.x, 9 - S.player.y) < 1.5;
+    if(!nearBed){ log('Acercate a la cama (cerca de tu casa).'); return; }
+    // simple: siempre 8h en esta single-file
+    const min=10; S.bs=min; S.time=min*60;
+    S.dinv.tablacuna+=S.bed.madera; S.dinv.lazo+=S.bed.hilo; S.dinv.polvo+=S.bed.azucar;
+    S.bed.madera=S.bed.hilo=S.bed.azucar=0;
+    S.world='DREAM'; S.player.x=5; S.player.y=8; log('Dormiste 8h → 10 min de sueño. Entraste al sueño…'); hud();
+  }
+
+  function drawTile(tx,ty,c){ ctx.fillStyle=c; ctx.fillRect(tx*16, ty*16, 16, 16); }
+  function drawSprite(tx,ty,c){ ctx.fillStyle=c; ctx.fillRect(tx*16+2, ty*16+2, 12, 12); }
+
+  function drawReal(){
+    ctx.fillStyle='#1a2133'; ctx.fillRect(0,0,640,360);
+    drawTile(5,8,'#2b2f4a'); drawTile(6,8,'#2b2f4a'); // casa
+    // cama
+    drawTile(6,9,'#3c4068'); drawTile(7,9,'#3c4068'); drawTile(6,8,'#4b5bbd'); drawTile(7,8,'#4b5bbd');
+    // césped/plaza
+    for(let y=12;y<22;y++) for(let x=0;x<20;x++) if((x+y)%3===0) drawTile(x,y,'#0d1d18');
+    // pickups
+    for(const p of S.pickups){ const col=p.t==='madera'?'#a37c40':(p.t==='hilo'?'#c7c9ff':'#ffe08a'); drawSprite(p.x,p.y,col); }
+    ctx.fillStyle='#ffffffaa'; ctx.fillText(`Debajo cama → madera:${S.bed.madera} hilo:${S.bed.hilo} azúcar:${S.bed.azucar}`, 8, 16);
+  }
+  function drawDream(){
+    ctx.fillStyle='#0d1020'; ctx.fillRect(0,0,640,360);
+    for(let x=0;x<20;x++) for(let y=0;y<22;y++) if((x+y)%7===0) drawTile(x,y,'#162244');
+    const gap=S.dream.find(o=>o.k==='gap'); if(gap){ ctx.fillStyle='#070a13'; ctx.fillRect(gap.x1*16,gap.y1*16,(gap.x2-gap.x1)*16,(gap.y2-gap.y1)*16); ctx.fillStyle='#7896ff'; ctx.fillText('Hueco', gap.x1*16+6, gap.y1*16+12); }
+    const br=S.dream.find(o=>o.k==='bridge'); drawTile(br.x,br.y, S.flags.bridge?'#6ec07a':'#324a2d'); ctx.fillStyle='#9bcf89'; ctx.fillText(S.flags.bridge?'Puente listo':'Puente (2 Tablas)', br.x*16-8, br.y*16-4);
+    const g=S.dream.find(o=>o.k==='gate'); drawTile(g.x,g.y, g.lock?'#7b3b3b':'#48b46b'); ctx.fillStyle='#ddd'; ctx.fillText(g.lock?'Puerta (1 Lazo)':'Puerta abierta', g.x*16-12, g.y*16-4);
+    const boss=S.dream.find(o=>o.k==='boss'); drawSprite(boss.x,boss.y,'#c96aff'); ctx.fillStyle='#fff'; ctx.fillText(`Jefe HP:${boss.hp}`+(boss.slow?' (lento)':''), boss.x*16-16, boss.y*16-6);
+    const b=S.dream.find(o=>o.k==='benny'); drawSprite(b.x,b.y,'#ffdd66'); ctx.fillStyle='#fff1a8'; ctx.fillText('BENNY', b.x*16-10, b.y*16-6);
+    ctx.fillStyle='#cfd8ff'; ctx.fillText(`Onírico → Tablas:${S.dinv.tablacuna} Lazos:${S.dinv.lazo} Polvo:${S.dinv.polvo}`, 8, 16);
+    ctx.fillStyle='#9bb0ff'; ctx.fillText(`Tiempo de Sueño: ${Math.max(0,Math.ceil(S.time))}s`, 8, 28);
+  }
+  function drawPlayer(){ drawSprite(S.player.x, S.player.y, S.world==='REAL'?'#69c9ff':'#a0b7ff'); }
+
+  // Main loop (auto-start friendly)
+  let prev=0, keyPrev={};
+  function justPressed(k){k=k.toLowerCase(); return S.keys[k]&&!keyPrev[k];}
+  function update(dt){
+    const spd=3.2; let dx=(S.keys['d']||S.keys['arrowright']?1:0)-(S.keys['a']||S.keys['arrowleft']?1:0);
+    let dy=(S.keys['s']||S.keys['arrowdown']?1:0)-(S.keys['w']||S.keys['arrowup']?1:0);
+    dx+=S.joy.dx; dy+=S.joy.dy; const L=Math.hypot(dx,dy); if(L>1){dx/=L;dy/=L;}
+    S.player.x=Math.max(0,Math.min(19, S.player.x+dx*dt*spd*3));
+    S.player.y=Math.max(0,Math.min(21, S.player.y+dy*dt*spd*3));
+    if (justPressed(' ')) action();
+    if (S.world==='REAL' && justPressed('e')) sleep();
+    if (S.world==='DREAM' && S.time>0){ S.time-=dt; if(S.time<=0){ S.time=0; S.world='REAL'; S.player.x=6; S.player.y=10; log('Despertaste.'); } }
+  }
+  function render(){ ctx.clearRect(0,0,640,360); if(S.world==='REAL') drawReal(); else drawDream(); drawPlayer(); }
+  function loop(t){ const dt=Math.min(0.05,(t-prev)/1000); prev=t; update(dt); render(); keyPrev={...S.keys}; requestAnimationFrame(loop); }
+
+  // Start: any interaction OR 1s timeout (fallback). No overlay.
+  function start(){ if(window.__started) return; window.__started=true; prev=performance.now(); requestAnimationFrame(loop); log('Listo. Empezó.'); }
+  ['touchstart','pointerdown','mousedown','click','keydown'].forEach(ev=>addEventListener(ev,()=>start(),{once:true, capture:true}));
+  setTimeout(start, 1000);
+  // draw one frame immediately to show something
+  render();
+})();
+</script>
+</body>
+</html>
